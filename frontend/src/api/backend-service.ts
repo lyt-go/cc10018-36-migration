@@ -29,10 +29,51 @@ export async function runAction(
   key: string,
   id: number,
   action: string,
+  stationCode?: string,
 ): Promise<ActionResult> {
   const response = await request(`/api/${key}/${id}/actions`, {
     method: 'POST',
-    body: JSON.stringify({ action }),
+    body: JSON.stringify({ action, station_code: stationCode ?? null }),
+  })
+  return await response.json()
+}
+
+export type WarningZone = {
+  code: string
+  name: string
+  sea: string
+  aliases: string[]
+  station_codes: string[]
+}
+
+export async function listWarningZones(): Promise<{ items: WarningZone[]; total: number }> {
+  const response = await request('/api/warning-zones')
+  if (!response.ok) throw new Error('预警区划读取失败')
+  return await response.json()
+}
+
+export async function zoneDetail(code: string): Promise<Record<string, unknown>> {
+  const response = await request(`/api/warning-zones/${encodeURIComponent(code)}`)
+  if (!response.ok) throw new Error('区划详情读取失败')
+  return await response.json()
+}
+
+export async function stationDutyScope(stationCode: string): Promise<Record<string, unknown>> {
+  const response = await request(`/api/warning-zones/by-station/${encodeURIComponent(stationCode)}`)
+  if (!response.ok) throw new Error('值班范围读取失败')
+  return await response.json()
+}
+
+export async function runRedTideMigration(): Promise<Record<string, unknown>> {
+  const response = await request('/api/red-tide/migrate', { method: 'POST' })
+  if (!response.ok) throw new Error('存量迁移执行失败')
+  return await response.json()
+}
+
+export async function confirmAttribution(id: number, zoneCode: string): Promise<ActionResult> {
+  const response = await request(`/api/red-tide/${id}/attribution`, {
+    method: 'POST',
+    body: JSON.stringify({ zone_code: zoneCode }),
   })
   return await response.json()
 }

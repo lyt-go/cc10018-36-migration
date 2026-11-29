@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
 from app.routers import ROUTERS
 from app.routers.pipeline import router as pipeline_router
+from app.routers.warning_zones import router as warning_zones_router
 from app.store import store
 
 app = FastAPI(title="海洋环境监测数据分析系统", version="1.0.0")
@@ -23,9 +24,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# pipeline 路由必须放在 resource 之前单独注册，否则 /api/pipeline/analysis-chain
-# 会被 /api/{module}/{entry_id} 动态路由抢先匹配导致 422。
+# pipeline 与预警区划路由必须放在 resource 之前单独注册，否则
+# /api/pipeline/analysis-chain、/api/warning-zones/* 会被
+# /api/{module}/{entry_id} 动态路由抢先匹配导致 422。
 app.include_router(pipeline_router)
+app.include_router(warning_zones_router)
 
 @app.get("/api/health")
 def health() -> dict[str, object]:

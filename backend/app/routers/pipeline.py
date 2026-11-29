@@ -8,6 +8,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 
+from app.domains.zones import zone_of_station
 from app.services import service_for, SERVICES
 
 router = APIRouter(prefix="/api/pipeline", tags=["跨模块数据流"])
@@ -99,7 +100,7 @@ def analysis_chain(station: str = Query(..., description="监测站点名称")) 
             "eutrophication_risk": "高" if (nitrate > 0.5 or phosphate > 0.03) else "低",
         })
 
-    # 4. 赤潮预警关联（按海域模糊匹配）
+    # 4. 赤潮预警关联：优先按预警区划编号关联，旧文本仅作回退匹配。
     # 从站点名生成可能的区域关键词
     area_keywords = {station}
     for suffix in ("监测站", "站", "观测站", "测量站"):
@@ -111,23 +112,59 @@ def analysis_chain(station: str = Query(..., description="监测站点名称")) 
         if sea in station:
             area_keywords.add(sea)
 
+    # 站点登记与跨模块分析按预警区划关联：由站点编号/名称反查值班区划，
+    # 只取该站点仍可处理的赤潮事件，避免凭重复简称串到另一海域的同名事件。
+    duty_zone = zone_of_station(station)
+    if duty_zone is None:
+        # 兼容调用方传入站点名称的情况：从站点登记表按名称解析编号。
+        station_rows = _all_rows("station_register")
+        for sr in station_rows:
+            if station in str(sr.get("站点名称", "")):
+                duty_zone = zone_of_station(sr.get("站点编号"))
+                if duty_zone is not None:
+                    break
+
     station_red_tide = []
     for rt in red_tide_rows:
-        area = str(rt.get("发生海域", ""))
-        if any(kw in area for kw in area_keywords) or station in area:
-            station_red_tide.append(rt)
+        matched = False
+        match_basis = "legacy_text"
+        if duty_zone is not None:
+            # 已知值班区划时严格按区划关联，旧文本不再跨区划串事件，
+            # 避免「黄海湾」这类重复简称把另一海域的同名事件算进本站点。
+            if rt.get("区划编号") == duty_zone.code:
+                matched = True
+                match_basis = "zone_code"
+            elif duty_zone.code in (rt.get("归属候选") or []):
+                # 歧义事件：该站点所在区划是候选之一，标注待确认而非当作已归属。
+                matched = True
+                match_basis = "pending_review"
+        else:
+            # 站点未关联任何预警区划时回退到旧文本模糊匹配，兼容历史调用。
+            area = str(rt.get("发生海域", ""))
+            if any(kw in area for kw in area_keywords) or station in area:
+                matched = True
+        if matched:
+            station_red_tide.append((rt, match_basis))
 
-    for rt in station_red_tide:
+    for rt, match_basis in station_red_tide:
         chain.append({
             "module": "red_tide_alert",
             "name": "赤潮预警",
             "record_id": rt.get("id"),
             "status": rt.get("status"),
-            "data": {k: rt.get(k) for k in ["发生海域", "优势藻种", "藻密度", "影响面积", "持续天数"]},
+            "data": {
+                k: rt.get(k)
+                for k in ["区划编号", "发生海域", "原发生海域", "归属状态", "优势藻种", "藻密度", "影响面积", "持续天数"]
+            },
             "active": rt.get("status") in ("持续中", "已上报"),
+            "match_basis": match_basis,
+            "zone_code": rt.get("区划编号") or None,
+            "attribution": rt.get("归属状态"),
+            "candidate_zones": rt.get("归属候选") or [],
         })
         if rt.get("status") in ("持续中", "已上报"):
-            alerts.append(f"赤潮预警({rt.get('优势藻种')},{rt.get('发生海域')})")
+            tag = "（归属待确认）" if rt.get("归属状态") == "待确认" else ""
+            alerts.append(f"赤潮预警({rt.get('优势藻种')},{rt.get('区划编号') or rt.get('发生海域')}){tag}")
 
     # 5. 生物多样性评估
     station_bio = []
@@ -269,15 +306,32 @@ def station_health_summary(station: str = Query(...)) -> dict[str, Any]:
 
     total_score = sum(scores.values()) / len(scores)
 
+    # 赤潮活跃判定优先走预警区划关联，避免同名简称把另一海域事件算进来。
+    health_zone = zone_of_station(station)
+    if health_zone is None:
+        for sr in _all_rows("station_register"):
+            if station in str(sr.get("站点名称", "")):
+                health_zone = zone_of_station(sr.get("站点编号"))
+                if health_zone is not None:
+                    break
+    if health_zone is not None:
+        red_tide_active = any(
+            r.get("区划编号") == health_zone.code and r.get("status") in ("持续中", "已上报")
+            for r in red_tide_rows
+        )
+    else:
+        red_tide_active = any(
+            station in str(r.get("发生海域", "")) and r.get("status") in ("持续中", "已上报")
+            for r in red_tide_rows
+        )
+
     return {
         "station": station,
         "scores": scores,
         "overall_health": round(total_score, 1),
         "status": "健康" if total_score >= 80 else ("一般" if total_score >= 60 else "需要关注"),
-        "red_tide_active": any(
-            station in str(r.get("发生海域", "")) and r.get("status") in ("持续中", "已上报")
-            for r in red_tide_rows
-        ),
+        "red_tide_active": red_tide_active,
+        "duty_zone_code": health_zone.code if health_zone is not None else None,
     }
 
 

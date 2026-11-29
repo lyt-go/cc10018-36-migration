@@ -29,3 +29,5 @@ class EntryPayload(BaseModel):
 class ActionPayload(BaseModel):
     action: str
     remark: str | None = None
+    # 值班站点编号：涉及跨区域校验的动作（赤潮确认消散等）据此判定办理范围
+    station_code: str | None = None

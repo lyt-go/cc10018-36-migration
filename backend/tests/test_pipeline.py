@@ -191,6 +191,10 @@ class TestResourceEndpointsSmoke:
         for field in sample:
             if field not in ("id", "status", "pending", "abnormal"):
                 values[field] = f"TEST-{module}-{field}"
+        # 赤潮记录的区划编号必须是注册表里的明确管辖区，不能使用任意测试文本。
+        if module == "red_tide_alert":
+            values["区划编号"] = "WARN-DH-01"
+            values["发生海域"] = "东海"
         # 创建
         create_resp = client.post(f"/api/{module}", json={"values": values})
         assert create_resp.status_code == 200, f"创建 {module} 失败: {create_resp.text}"

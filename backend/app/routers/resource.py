@@ -10,6 +10,7 @@ from fastapi.responses import StreamingResponse
 
 from app.schemas import ActionPayload, ActionResult, EntryPayload, PageResult
 from app.services import service_for
+from app.services.red_tide_alert import RedTideAlertService
 
 router = APIRouter(prefix="/api", tags=["业务资源"])
 
@@ -87,12 +88,23 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
     service = require_service(module)
     entry, missing = service.create_entry(payload.values)
     if missing:
-        return ActionResult(ok=False, message=f"缺少必填字段：{'、'.join(missing)}")
+        # 字段名缺失走统一提示；服务返回的整句校验信息（如区划无法明确）直接透传。
+        plain_fields = [item for item in missing if item in service.REQUIRED_FIELDS]
+        if plain_fields and len(plain_fields) == len(missing):
+            message = f"缺少必填字段：{'、'.join(missing)}"
+        else:
+            message = "；".join(missing)
+        return ActionResult(ok=False, message=message)
     return ActionResult(ok=True, message=f"{service.ENTITY}已登记", entry=entry)
 
 
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
+    if isinstance(service, RedTideAlertService):
+        # 赤潮动作需要值班站点做跨区域校验，其余模块沿用无站点上下文的签名。
+        entry, message = service.run_action(
+            entry_id, payload.action.strip(), station_code=payload.station_code)
+    else:
+        entry, message = service.run_action(entry_id, payload.action.strip())
     return ActionResult(ok=entry is not None, message=message, entry=entry)
